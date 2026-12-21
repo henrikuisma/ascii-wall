@@ -1,0 +1,89 @@
+[package]
+name = "ascii-wall"
+version = "0.1.0"
+edition = "2024"
+description = "Local Wallpaper Engine-style animated ASCII art studio and ultra-lightweight live desktop wallpaper app in Rust"
+
+[features]
+default = []
+# Embeds assets/models/u2netp.onnx (~4.7 MB) into Windows/Linux release binaries for 100% offline AI background removal.
+embed-u2netp = []
+
+[dependencies]
+eframe = "0.38.1"
+egui = "0.38.1"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+gif = "0.14.2"
+rfd = "0.18.0"
+flate2 = "1.1.11"
+base64 = "0.23.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0"
+directories = "6.0.0"
+ab_glyph = "0.2.33"
+font8x8 = "0.3.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-core-foundation = { version = "0.3.2", features = ["CFData"] }
+objc2-core-video = { version = "0.3.2", features = ["CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer"] }
+objc2-vision = { version = "0.3.2", features = [
+    "VNGenerateForegroundInstanceMaskRequest",
+    "VNObservation",
+    "VNRequest",
+    "VNRequestHandler",
+    "VNTypes",
+] }
+objc2-foundation = { version = "0.3.2", features = [
+    "NSArray",
+    "NSData",
+    "NSDate",
+    "NSDictionary",
+    "NSError",
+    "NSGeometry",
+    "NSIndexSet",
+    "NSObject",
+    "NSProcessInfo",
+    "NSRunLoop",
+    "NSString",
+    "NSThread",
+    "NSTimer",
+] }
+objc2-app-kit = { version = "0.3.2", features = [
+    "NSApplication",
+    "NSButton",
+    "NSColor",
+    "NSControl",
+    "NSGraphics",
+    "NSImage",
+    "NSImageView",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSScreen",
+    "NSStatusBar",
+    "NSStatusBarButton",
+    "NSStatusItem",
+    "NSView",
+    "NSWindow",
+] }
+objc2-core-graphics = { version = "0.3.2", features = [
+    "CGColorSpace",
+    "CGDataProvider",
+    "CGImage",
+    "CGWindowLevel",
+] }
+objc2-quartz-core = { version = "0.3.2", features = [
+    "CALayer",
+    "CATransaction",
+] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+tract-onnx = "0.23.12"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
