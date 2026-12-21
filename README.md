@@ -2,9 +2,18 @@
 
 A local, 100% offline, Wallpaper Engine–style animated ASCII art studio and lightweight desktop wallpaper app written in pure **Rust** (`egui` / `eframe` + native macOS AppKit / CoreAnimation `IOSurface` background engine + local SQLite library).
 
-<p align="center">
-  <img src="assets/demo-ginkgo.gif" alt="ASCIIWALL default animated ASCII art wallpaper demo" width="800" />
-</p>
+<table align="center">
+  <tr>
+    <td align="center">
+      <img src="assets/demo-ginkgo.gif" alt="ASCIIWALL default animated ASCII art tree" width="440" /><br />
+      <sub><b>Default Ginkgo Preset</b> · Duotone Matrix + Glimmer &amp; Breeze</sub>
+    </td>
+    <td align="center">
+      <img src="assets/demo-bg-removal.gif" alt="ASCIIWALL local AI background removal demo" width="440" /><br />
+      <sub><b>Local AI Background Removal</b> · Subject isolated offline</sub>
+    </td>
+  </tr>
+</table>
 
 ## Features
 
