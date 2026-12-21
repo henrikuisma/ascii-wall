@@ -32,9 +32,15 @@ fn main() {
         return;
     }
 
+    let app_icon = render_app_icon_rgba(256);
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("ASCIIWALL")
+            .with_icon(egui::IconData {
+                rgba: app_icon,
+                width: 256,
+                height: 256,
+            })
             .with_inner_size([1320.0, 820.0])
             .with_min_inner_size([1060.0, 680.0])
             .with_drag_and_drop(true),
@@ -51,17 +57,15 @@ fn main() {
     }
 }
 
-/// Renders a crisp 1024x1024 macOS/Windows/Linux app icon matching our Obsidian + Crimson/Peach identity.
-fn generate_app_icon_png(out_path: &std::path::Path) -> Result<(), String> {
-    use image::{ImageBuffer, Rgba};
-
-    let size = 1024u32;
-    let mut img = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_pixel(size, size, Rgba([0, 0, 0, 0]));
-
-    let pad = 64.0f32;
+/// Renders the signature Obsidian + Sunset Peach (#FDA481) + Crimson (#B4182D) dot-matrix app icon
+/// as raw RGBA bytes at any square resolution (used both for runtime Dock/Taskbar icon and .icns/.png).
+fn render_app_icon_rgba(size: u32) -> Vec<u8> {
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    let s = size as f32 / 1024.0;
+    let pad = 64.0 * s;
     let inner_min = pad;
     let inner_max = size as f32 - pad;
-    let radius = 210.0f32;
+    let radius = 210.0 * s;
 
     // Rounded obsidian squircle backdrop with subtle deep-wine radial glow
     for y in 0..size {
@@ -73,50 +77,43 @@ fn generate_app_icon_png(out_path: &std::path::Path) -> Result<(), String> {
             let dist = (dx * dx + dy * dy).sqrt();
             if dist <= radius {
                 let edge_aa = (radius - dist).clamp(0.0, 1.0);
-                let cx = (fx - 512.0) / 440.0;
-                let cy = (fy - 512.0) / 440.0;
+                let cx = (fx - 512.0 * s) / (440.0 * s);
+                let cy = (fy - 512.0 * s) / (440.0 * s);
                 let r2 = (cx * cx + cy * cy).clamp(0.0, 1.5);
                 let glow = (1.0 - r2 * 0.65).clamp(0.0, 1.0);
 
-                // Obsidian charcoal base (#0D0D11) with subtle wine warmth (#54162B) in center
                 let mut r = 13.0 + 34.0 * glow * glow;
                 let mut g = 13.0 + 10.0 * glow * glow;
                 let mut b = 17.0 + 18.0 * glow * glow;
 
-                // Crisp hairline border along squircle edge
-                if radius - dist < 7.0 {
+                if radius - dist < (7.0 * s).max(1.5) {
                     r += 34.0;
                     g += 34.0;
                     b += 40.0;
                 }
 
-                img.put_pixel(
-                    x,
-                    y,
-                    Rgba([
-                        r.clamp(0.0, 255.0) as u8,
-                        g.clamp(0.0, 255.0) as u8,
-                        b.clamp(0.0, 255.0) as u8,
-                        (edge_aa * 255.0).round() as u8,
-                    ]),
-                );
+                let off = ((y * size + x) * 4) as usize;
+                rgba[off] = r.clamp(0.0, 255.0) as u8;
+                rgba[off + 1] = g.clamp(0.0, 255.0) as u8;
+                rgba[off + 2] = b.clamp(0.0, 255.0) as u8;
+                rgba[off + 3] = (edge_aa * 255.0).round() as u8;
             }
         }
     }
 
-    // Draw our signature 4x3 dot-matrix ASCII emblem in Sunset Peach (#FDA481) + Crimson spark (#B4182D)
+    // Signature 4x3 dot-matrix ASCII emblem
     let pattern = [
         [1, 1, 0, 2],
         [1, 0, 1, 1],
         [0, 1, 1, 0],
     ];
-    let cell = 132i32;
-    let gap = 36i32;
+    let cell = (132.0 * s).round() as i32;
+    let gap = (36.0 * s).round() as i32;
     let total_w = 4 * cell + 3 * gap;
     let total_h = 3 * cell + 2 * gap;
     let x0 = (size as i32 - total_w) / 2;
     let y0 = (size as i32 - total_h) / 2;
-    let dot_r = 28.0f32;
+    let dot_r = (28.0 * s).max(4.0);
 
     for (row_i, row) in pattern.iter().enumerate() {
         for (col_i, &kind) in row.iter().enumerate() {
@@ -130,18 +127,37 @@ fn generate_app_icon_png(out_path: &std::path::Path) -> Result<(), String> {
 
             for py in ry0..(ry0 + cell) {
                 for px in rx0..(rx0 + cell) {
+                    if px < 0 || py < 0 || px >= size as i32 || py >= size as i32 {
+                        continue;
+                    }
                     let lx = (px - rx0) as f32;
                     let ly = (py - ry0) as f32;
                     let dx = (dot_r - lx).max(0.0).max(lx - (cell as f32 - dot_r));
                     let dy = (dot_r - ly).max(0.0).max(ly - (cell as f32 - dot_r));
                     let d = (dx * dx + dy * dy).sqrt();
                     if d <= dot_r {
-                        img.put_pixel(px as u32, py as u32, Rgba([color[0], color[1], color[2], 255]));
+                        let off = ((py as u32 * size + px as u32) * 4) as usize;
+                        rgba[off] = color[0];
+                        rgba[off + 1] = color[1];
+                        rgba[off + 2] = color[2];
+                        rgba[off + 3] = 255;
                     }
                 }
             }
         }
     }
+
+    rgba
+}
+
+/// Renders a crisp 1024x1024 macOS/Windows/Linux app icon PNG on disk.
+fn generate_app_icon_png(out_path: &std::path::Path) -> Result<(), String> {
+    use image::{ImageBuffer, Rgba};
+
+    let size = 1024u32;
+    let rgba = render_app_icon_rgba(size);
+    let img = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(size, size, rgba)
+        .ok_or_else(|| "Failed to build icon image buffer".to_string())?;
 
     if let Some(parent) = out_path.parent() {
         if !parent.as_os_str().is_empty() {

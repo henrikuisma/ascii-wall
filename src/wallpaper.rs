@@ -257,9 +257,10 @@ mod macos_daemon {
     use objc2::runtime::AnyObject;
     use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSMenu,
-        NSMenuItem, NSScreen, NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWindow,
-        NSWindowCollectionBehavior, NSWindowOcclusionState, NSWindowStyleMask,
+        NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy,
+        NSApplicationDelegate, NSBackingStoreType, NSColor, NSMenu, NSMenuItem,
+        NSRunningApplication, NSScreen, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+        NSWindow, NSWindowCollectionBehavior, NSWindowOcclusionState, NSWindowStyleMask,
     };
     use objc2_core_graphics::{
         CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage,
@@ -311,6 +312,20 @@ mod macos_daemon {
 
         unsafe impl NSObjectProtocol for DaemonController {}
 
+        unsafe impl NSApplicationDelegate for DaemonController {
+            /// Called by macOS LaunchServices when the user clicks ASCIIWALL.app in Finder,
+            /// Spotlight, Applications, or Dock while this background daemon is already running.
+            #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+            fn application_should_handle_reopen(
+                &self,
+                _sender: &NSApplication,
+                _has_visible_windows: bool,
+            ) -> bool {
+                self.open_or_focus_studio();
+                false
+            }
+        }
+
         impl DaemonController {
             #[unsafe(method(onTick:))]
             fn on_tick(&self, _timer: &NSTimer) {
@@ -322,29 +337,7 @@ mod macos_daemon {
 
             #[unsafe(method(openStudio:))]
             fn open_studio(&self, _sender: Option<&AnyObject>) {
-                if let Ok(exe) = std::env::current_exe() {
-                    // If running inside ASCIIWALL.app/Contents/MacOS/ascii-wall, launch via `open -a`
-                    // so macOS activates the app bundle cleanly with zero Terminal window!
-                    if let Some(bundle_path) = exe
-                        .parent()
-                        .and_then(|p| p.parent())
-                        .and_then(|p| p.parent())
-                        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
-                    {
-                        let _ = Command::new("open")
-                            .arg(bundle_path)
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .spawn();
-                        return;
-                    }
-                    let _ = Command::new(exe)
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn();
-                }
+                self.open_or_focus_studio();
             }
 
             #[unsafe(method(togglePause:))]
@@ -378,6 +371,53 @@ mod macos_daemon {
         fn new(mtm: MainThreadMarker) -> Retained<Self> {
             let this = Self::alloc(mtm).set_ivars(RefCell::new(None));
             unsafe { msg_send![super(this), init] }
+        }
+
+        /// Focuses an already-running Studio GUI instance if present, or launches a fresh
+        /// Studio instance (`open -n` for `.app` bundles so macOS doesn't route back to this daemon).
+        fn open_or_focus_studio(&self) {
+            let my_pid = std::process::id() as i32;
+
+            // 1. Check if a non-daemon ASCIIWALL Studio GUI process is already running
+            let bundle_id = NSString::from_str("com.asciiwall.app");
+            let running = NSRunningApplication::runningApplicationsWithBundleIdentifier(&bundle_id);
+            for app in running.iter() {
+                if app.processIdentifier() != my_pid {
+                    let _ = app.unhide();
+                    #[allow(deprecated)]
+                    let _ = app.activateWithOptions(
+                        NSApplicationActivationOptions::ActivateIgnoringOtherApps
+                            | NSApplicationActivationOptions::ActivateAllWindows,
+                    );
+                    return;
+                }
+            }
+
+            // 2. Otherwise spawn a new Studio GUI instance cleanly
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(bundle_path) = exe
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .and_then(|p| p.parent())
+                    .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
+                {
+                    // `-n` opens a new instance so macOS LaunchServices launches Studio instead of
+                    // routing back to this background Accessory daemon!
+                    let _ = Command::new("open")
+                        .arg("-n")
+                        .arg(bundle_path)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn();
+                    return;
+                }
+                let _ = Command::new(exe)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+            }
         }
     }
 
@@ -652,6 +692,8 @@ mod macos_daemon {
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 
         let controller = DaemonController::new(mtm);
+        let delegate_proto = objc2::runtime::ProtocolObject::from_ref(&*controller);
+        app.setDelegate(Some(delegate_proto));
 
         // Build clean minimal Menu Bar item so the user can reopen Studio or pause/stop anytime
         let status_bar = NSStatusBar::systemStatusBar();
