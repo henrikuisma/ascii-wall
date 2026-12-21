@@ -32,6 +32,24 @@ fn main() {
         return;
     }
 
+    if let Some(pos) = args.iter().position(|a| a == "--generate-demo-gif") {
+        let out = args
+            .get(pos + 1)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("assets/demo-ginkgo.gif"));
+        let img = ascii_engine::generate_ginkgo_sample();
+        let mut settings = model::WallpaperSettings::default_ginkgo_preset();
+        settings.box_scale = 0.78;
+        settings.gif_width = 896;
+        settings.gif_fps = 15;
+        settings.gif_duration_secs = settings.animation_cycle_secs();
+        if let Err(err) = gif_export::export_animated_gif(&img, &settings, &out, |_| {}) {
+            eprintln!("Failed to generate demo GIF: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     // Single-instance guard: if Studio is already open, focus it and exit immediately!
     let app_paths = storage::AppPaths::resolve().ok();
     if let Some(paths) = &app_paths {
