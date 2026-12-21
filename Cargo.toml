@@ -1,6 +1,6 @@
 [package]
 name = "ascii-wall"
-version = "0.1.0"
+version = "0.1.2"
 edition = "2024"
 description = "Local Wallpaper Engine-style animated ASCII art studio and ultra-lightweight live desktop wallpaper app in Rust"
 

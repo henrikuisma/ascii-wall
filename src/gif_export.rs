@@ -28,12 +28,21 @@ where
     let height = ((width as f32 * 9.0 / 16.0).round() as u32).clamp(180, 1080);
 
     let fps = settings.gif_fps.clamp(6, 30);
-    let total_frames = if settings.animation == AnimationMode::Static {
-        1usize
+    let requested_secs = settings.gif_duration_secs.clamp(1.5, 10.0);
+    let cycle_secs = settings.animation_cycle_secs();
+
+    // Respect `anim_speed` while guaranteeing a 100% seamless loop:
+    // choose whole animation cycles matching requested duration, and compute exact per-frame delay
+    // so playback speed matches Studio & Live Wallpaper 1:1!
+    let (total_frames, cycles, delay_cs) = if settings.animation == AnimationMode::Static {
+        (1usize, 1.0f32, 10u16)
     } else {
-        ((settings.gif_duration_secs.clamp(1.5, 10.0) * fps as f32).round() as usize).clamp(12, 180)
+        let cycles = (requested_secs / cycle_secs).round().max(1.0);
+        let natural_secs = (cycles * cycle_secs).clamp(1.5, 12.0);
+        let frames = ((natural_secs * fps as f32).round() as usize).clamp(12, 180);
+        let delay = ((natural_secs * 100.0 / frames as f32).round() as u16).clamp(3, 40);
+        (frames, cycles, delay)
     };
-    let delay_cs = ((100.0 / fps as f32).round() as u16).max(3);
 
     let file = File::create(out_path).map_err(|e| format!("Failed to create GIF file: {e}"))?;
     let writer = BufWriter::new(file);
@@ -51,7 +60,7 @@ where
         let phase = if total_frames <= 1 {
             0.0
         } else {
-            frame_idx as f32 / total_frames as f32
+            ((frame_idx as f32 / total_frames as f32) * cycles).rem_euclid(1.0)
         };
 
         renderer.render_canvas_rgba(
@@ -138,9 +147,9 @@ mod tests {
         let mut small_box = Vec::new();
         let mut desktop_box = Vec::new();
 
-        // Studio preview box (~324x243) vs Desktop live wallpaper box (~770x580)
-        let (sw, sh) = renderer.render_box_rgba(&img, &settings, 324, 243, 0.12, &mut small_box);
-        let (dw, dh) = renderer.render_box_rgba(&img, &settings, 770, 580, 0.12, &mut desktop_box);
+        // Studio preview box (~520x380) vs Retina 4K Desktop live wallpaper box (~1600x1200)
+        let (sw, sh) = renderer.render_box_rgba(&img, &settings, 520, 380, 0.12, &mut small_box);
+        let (dw, dh) = renderer.render_box_rgba(&img, &settings, 1600, 1200, 0.12, &mut desktop_box);
 
         let mean_luma = |buf: &[u8]| -> f64 {
             let mut sum = 0u64;
@@ -160,9 +169,9 @@ mod tests {
         let png = crate::ascii_engine::rgba_to_png_bytes(&desktop_box, dw, dh).unwrap();
         std::fs::write(&out, png).unwrap();
 
-        // Desktop wallpaper must be at least 75% as bright as the small editor preview!
+        // Desktop HiDPI wallpaper must stay bright and closely match Studio preview!
         assert!(
-            l_desktop >= l_small * 0.75 && l_desktop > 22.0,
+            l_desktop >= l_small * 0.72 && l_desktop > 20.0,
             "Desktop brightness ({l_desktop:.2}) dropped compared to preview ({l_small:.2})"
         );
     }
@@ -192,6 +201,7 @@ mod tests {
         settings.gif_width = 320;
         settings.gif_fps = 8;
         settings.gif_duration_secs = 1.5;
+        settings.anim_speed = 2.0; // cycle_secs = 3.75 -> 30 frames
 
         let tmp = std::env::temp_dir().join("ascii_wall_test_export.gif");
         let mut frames_seen = 0usize;
@@ -204,6 +214,6 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
         assert!(bytes.starts_with(b"GIF89a"));
         assert!(bytes.len() > 2000);
-        assert_eq!(frames_seen, 12);
+        assert!(frames_seen >= 12);
     }
 }

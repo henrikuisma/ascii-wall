@@ -17,6 +17,7 @@ pub struct AppPaths {
     pub daemon_config_path: PathBuf,
     pub daemon_source_path: PathBuf,
     pub daemon_pid_path: PathBuf,
+    pub studio_pid_path: PathBuf,
 }
 
 impl AppPaths {
@@ -37,6 +38,7 @@ impl AppPaths {
             daemon_config_path: data_dir.join("active_wallpaper.json"),
             daemon_source_path: data_dir.join("active_source.png"),
             daemon_pid_path: data_dir.join("daemon.pid"),
+            studio_pid_path: data_dir.join("studio.pid"),
             data_dir,
         })
     }
@@ -92,7 +94,7 @@ impl LibraryDb {
 
         let sample_img = generate_ginkgo_sample();
         let (norm_img, source_png) = normalize_source_image(sample_img);
-        let settings = WallpaperSettings::default();
+        let settings = WallpaperSettings::default_ginkgo_preset();
         let thumb_png = render_thumbnail_png(&norm_img, &settings)?;
 
         // If an older v1 "Autumn Ginkgo" exists, refresh it with the bright v2 rendering
@@ -269,6 +271,7 @@ mod tests {
             daemon_config_path: dir.join("active.json"),
             daemon_source_path: dir.join("active.png"),
             daemon_pid_path: dir.join("daemon.pid"),
+            studio_pid_path: dir.join("studio.pid"),
             data_dir: dir.clone(),
         };
 

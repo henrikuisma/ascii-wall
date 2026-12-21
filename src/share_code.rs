@@ -38,24 +38,41 @@ pub enum DecodedShareCode {
 
 /// Export a self-contained wallpaper code (`AW1:...`) that includes a compact source image
 /// + all settings so another user can import it directly without needing the original file.
+/// Preserves alpha transparency (compact PNG) for transparent PNG logos, and uses compact JPEG for photos!
 pub fn encode_full_share_code(
     name: &str,
     settings: &WallpaperSettings,
     source_img: &DynamicImage,
 ) -> Result<String, String> {
-    // Downscale to max 192px wide for a compact, fast-to-paste code while preserving full ASCII fidelity
-    let compact = source_img.resize(192, 192, image::imageops::FilterType::Lanczos3);
-    let rgb = compact.to_rgb8();
-    let mut jpeg_bytes = Vec::new();
-    let mut encoder = JpegEncoder::new_with_quality(&mut jpeg_bytes, 74);
-    encoder
-        .encode_image(&rgb)
-        .map_err(|e| format!("Failed to encode compact share image: {e}"))?;
+    // Downscale only if larger than 192px (never upscale small icons/logos!)
+    let compact = if source_img.width() > 192 || source_img.height() > 192 {
+        source_img.resize(192, 192, image::imageops::FilterType::Lanczos3)
+    } else {
+        source_img.clone()
+    };
+    let rgba = compact.to_rgba8();
+    let has_alpha = rgba.pixels().any(|p| p[3] < 250);
+
+    let img_bytes = if has_alpha {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(rgba)
+            .write_to(&mut cursor, image::ImageFormat::Png)
+            .map_err(|e| format!("Failed to encode transparent share image: {e}"))?;
+        cursor.into_inner()
+    } else {
+        let rgb = compact.to_rgb8();
+        let mut jpeg_bytes = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut jpeg_bytes, 74);
+        encoder
+            .encode_image(&rgb)
+            .map_err(|e| format!("Failed to encode compact share image: {e}"))?;
+        jpeg_bytes
+    };
 
     let payload = FullSharePayload {
         name: name.trim().to_string(),
         settings: settings.clone(),
-        image_jpeg_b64: URL_SAFE_NO_PAD.encode(&jpeg_bytes),
+        image_jpeg_b64: URL_SAFE_NO_PAD.encode(&img_bytes),
     };
 
     let json = serde_json::to_vec(&payload).map_err(|e| format!("Serialize error: {e}"))?;
@@ -186,6 +203,26 @@ mod tests {
                 assert!((decoded.glow - 0.75).abs() < 1e-4);
             }
             _ => panic!("Expected StylePreset variant"),
+        }
+    }
+
+    #[test]
+    fn full_share_code_preserves_png_transparency() {
+        let mut rgba = image::RgbaImage::from_pixel(64, 64, image::Rgba([0, 0, 0, 0]));
+        for y in 20..44 {
+            for x in 20..44 {
+                rgba.put_pixel(x, y, image::Rgba([78, 0, 142, 255]));
+            }
+        }
+        let img = DynamicImage::ImageRgba8(rgba);
+        let code = encode_full_share_code("Alpha Logo", &WallpaperSettings::default(), &img).unwrap();
+        match decode_share_code(&code).unwrap() {
+            DecodedShareCode::FullWallpaper { image, .. } => {
+                let decoded_rgba = image.to_rgba8();
+                assert_eq!(decoded_rgba.get_pixel(0, 0)[3], 0, "Corner must remain transparent");
+                assert_eq!(decoded_rgba.get_pixel(32, 32)[3], 255, "Center logo must remain opaque");
+            }
+            _ => panic!("Expected FullWallpaper"),
         }
     }
 }

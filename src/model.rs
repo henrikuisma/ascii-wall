@@ -186,6 +186,14 @@ pub struct WallpaperSettings {
     pub gif_duration_secs: f32,
 }
 
+impl WallpaperSettings {
+    /// Duration in seconds of one full seamless animation cycle (`phase: 0.0 -> 1.0`).
+    /// Shared across Studio preview, macOS live wallpaper daemon, and GIF export so speeds match 1:1!
+    pub fn animation_cycle_secs(&self) -> f32 {
+        7.5 / self.anim_speed.clamp(0.2, 2.5)
+    }
+}
+
 impl Default for WallpaperSettings {
     fn default() -> Self {
         Self {
@@ -220,6 +228,51 @@ impl Default for WallpaperSettings {
             anim_intensity: 0.55,
             particle_density: 0.45,
             live_fps: 14,
+            battery_saver: true,
+
+            gif_width: 960,
+            gif_fps: 15,
+            gif_duration_secs: 4.0,
+        }
+    }
+}
+
+impl WallpaperSettings {
+    /// Curated default settings for the bundled starter "Autumn Ginkgo" sample wallpaper:
+    /// crisp 120-column Terminal Matrix glyphs in warm silver/bronze Duotone on pure black.
+    pub fn default_ginkgo_preset() -> Self {
+        Self {
+            box_scale: 0.45,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            show_box_border: false,
+            box_border_color: [42, 46, 58],
+
+            remove_background: false,
+            bg_mask_threshold: 0.40,
+
+            columns: 120,
+            ramp: CharRamp::Matrix,
+            contrast: 0.96,
+            exposure: 1.00,
+            brightness: -0.08,
+            dark_threshold: 0.04,
+            glow: 0.70,
+            crisp_bitmap_font: false,
+
+            bg_color: [0, 0, 0],
+            color_mode: ColorMode::Duotone,
+            hue_shift: 0.0,
+            saturation: 0.65,
+            primary_color: [255, 255, 255],
+            secondary_color: [52, 31, 0],
+            tint_strength: 0.45,
+
+            animation: AnimationMode::GlimmerBreeze,
+            anim_speed: 0.70,
+            anim_intensity: 0.31,
+            particle_density: 0.27,
+            live_fps: 18,
             battery_saver: true,
 
             gif_width: 960,

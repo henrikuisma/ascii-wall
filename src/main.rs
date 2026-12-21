@@ -32,6 +32,15 @@ fn main() {
         return;
     }
 
+    // Single-instance guard: if Studio is already open, focus it and exit immediately!
+    let app_paths = storage::AppPaths::resolve().ok();
+    if let Some(paths) = &app_paths {
+        if wallpaper::focus_existing_studio_if_running(paths) {
+            return;
+        }
+        wallpaper::register_studio_pid(paths);
+    }
+
     let app_icon = render_app_icon_rgba(256);
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -47,11 +56,17 @@ fn main() {
         ..Default::default()
     };
 
-    if let Err(err) = eframe::run_native(
+    let run_res = eframe::run_native(
         "ASCIIWALL",
         native_options,
         Box::new(|cc| Ok(Box::new(ui::app::AsciiWallApp::new(cc)))),
-    ) {
+    );
+
+    if let Some(paths) = &app_paths {
+        wallpaper::clear_studio_pid(paths);
+    }
+
+    if let Err(err) = run_res {
         eprintln!("Failed to start ASCIIWALL UI: {err}");
         std::process::exit(1);
     }

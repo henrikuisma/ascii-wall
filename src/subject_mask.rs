@@ -163,7 +163,7 @@ mod onnx_u2netp {
     use image::DynamicImage;
     use tract_onnx::prelude::*;
 
-    type CompiledModel = SimplePlan<TypedFact, Box<dyn TypedOp>, Graph<TypedFact, Box<dyn TypedOp>>>;
+    type CompiledModel = Arc<TypedRunnableModel>;
 
     static MODEL: OnceLock<Result<CompiledModel, String>> = OnceLock::new();
 
@@ -245,7 +245,7 @@ mod onnx_u2netp {
             .map_err(|e| format!("U2-NetP inference failed: {e}"))?;
 
         let raw = outputs[0]
-            .to_array_view::<f32>()
+            .to_plain_array_view::<f32>()
             .map_err(|e| format!("Failed to read U2-NetP output tensor: {e}"))?;
         let slice = raw
             .as_slice()

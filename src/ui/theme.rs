@@ -19,7 +19,6 @@ pub const TEXT_MUTED: Color32 = Color32::from_rgb(112, 110, 118);
 /// Crimson (#B4182D) + Deep Wine (#54162B) — primary CTAs & signature buttons.
 pub const ACCENT_SUNSET: Color32 = Color32::from_rgb(180, 24, 45); // #B4182D
 pub const ACCENT_SUNSET_SOFT: Color32 = Color32::from_rgb(84, 22, 43); // #54162B
-pub const ACCENT_SUNSET_TEXT: Color32 = Color32::from_rgb(253, 164, 129); // #FDA481
 
 /// Sunset Peach (#FDA481) — warm glowing active tabs, chips, and rail highlights.
 pub const ACCENT_DUSK: Color32 = Color32::from_rgb(253, 164, 129); // #FDA481
@@ -29,6 +28,13 @@ pub const ACCENT_DUSK_TEXT: Color32 = Color32::from_rgb(255, 224, 210);
 pub const STATUS_MINT: Color32 = Color32::from_rgb(98, 220, 156);
 pub const STATUS_MINT_BG: Color32 = Color32::from_rgb(18, 40, 32);
 pub const STATUS_CORAL: Color32 = Color32::from_rgb(253, 164, 129); // #FDA481
+
+/// Refined Emerald Green — unmistakable "Set Wallpaper" primary activation buttons.
+pub const ACTION_GREEN: Color32 = Color32::from_rgb(31, 136, 86); // #1F8856
+pub const ACTION_GREEN_HOVER: Color32 = Color32::from_rgb(38, 158, 100); // #269E64
+pub const ACTION_GREEN_SOFT: Color32 = Color32::from_rgb(22, 82, 54); // #165236
+pub const ACTION_GREEN_SOFT_HOVER: Color32 = Color32::from_rgb(29, 104, 69); // #1D6845
+pub const ACTION_GREEN_BORDER: Color32 = Color32::from_rgb(52, 178, 118); // #34B276
 
 pub fn apply_studio_theme(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);

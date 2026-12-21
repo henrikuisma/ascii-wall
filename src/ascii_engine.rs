@@ -67,10 +67,10 @@ impl AsciiGrid {
         let rgba = img.to_rgba8();
         let (img_w, img_h) = rgba.dimensions();
         let image_aspect = (img_w.max(1) as f32) / (img_h.max(1) as f32);
-        let cols = columns.clamp(24, 220);
+        let cols = columns.clamp(24, 280);
         let rows = ((cols as f32 / image_aspect) / cell_aspect)
             .round()
-            .clamp(10.0, 160.0) as u32;
+            .clamp(10.0, 200.0) as u32;
 
         let use_mask = subject_mask.filter(|m| m.len() == (img_w * img_h) as usize);
 
@@ -161,7 +161,7 @@ impl AsciiGrid {
                     luma = (luma.max(0.38) * coverage).clamp(0.0, 1.0);
                 }
 
-                if luma > 0.24 && row < (rows * 78 / 100).max(1) {
+                if luma > 0.22 && row < (rows * 88 / 100).max(1) {
                     let h = hash2d(col, row);
                     if h > 0.84 {
                         bright_candidates.push((
@@ -281,8 +281,12 @@ fn rasterize_glyph(ch: char, cell_w: u32, cell_h: u32, font: Option<&FontVec>) -
     }
 
     if let Some(font) = font {
-        // Fill cell tightly with bold luminous strokes across ALL resolutions (preview AND 4K/Retina desktop!)
-        let scale = PxScale::from(cell_h as f32 * 1.26);
+        // Crisp high-DPI vector monospace glyph rasterization:
+        // - At high-DPI desktop cell sizes (>= 8px wide), use pure razor-sharp Courier New Bold outlines
+        //   with ZERO blob-dilation so every character stays needle-sharp on 4K/Retina displays!
+        // - Only apply light horizontal thickening on tiny preview cells (<= 7px wide).
+        let scale_mul = if cell_w >= 8 { 1.28 } else { 1.22 };
+        let scale = PxScale::from(cell_h as f32 * scale_mul);
         let scaled = font.as_scaled(scale);
         let glyph_id = font.glyph_id(ch);
         let h_adv = scaled.h_advance(glyph_id);
@@ -293,12 +297,13 @@ fn rasterize_glyph(ch: char, cell_w: u32, cell_h: u32, font: Option<&FontVec>) -
         let glyph = glyph_id.with_scale_and_position(scale, ab_glyph::point(x_offset, y_baseline));
         if let Some(outlined) = font.outline_glyph(glyph) {
             let bounds = outlined.px_bounds();
+            let gamma = if cell_w >= 8 { 0.58 } else { 0.52 };
+            let gain = if cell_w >= 8 { 1.50 } else { 1.65 };
             outlined.draw(|gx, gy, cov| {
                 let px = bounds.min.x.floor() as i32 + gx as i32;
                 let py = bounds.min.y.floor() as i32 + gy as i32;
                 if px >= 0 && py >= 0 && px < cell_w as i32 && py < cell_h as i32 {
-                    // Strong luminance-preserving stroke curve so strokes are vivid solid ink
-                    let boosted = (cov * 1.95).clamp(0.0, 1.0).powf(0.42);
+                    let boosted = (cov * gain).clamp(0.0, 1.0).powf(gamma);
                     let a = (boosted * 255.0).round() as u8;
                     let idx = (py as u32 * cell_w + px as u32) as usize;
                     if a > buf[idx] {
@@ -307,33 +312,19 @@ fn rasterize_glyph(ch: char, cell_w: u32, cell_h: u32, font: Option<&FontVec>) -
                 }
             });
 
-            // Scale-proportional dilation so large desktop cells (7-14px wide) keep the EXACT same
-            // luminous visual density as smaller editor preview cells (3-5px wide)!
-            let radius = ((cell_w as f32 / 6.5).round() as i32).clamp(1, 2);
-            let orig = buf.clone();
-            for y in 0..cell_h as i32 {
-                for x in 0..cell_w as i32 {
-                    let idx = (y as u32 * cell_w + x as u32) as usize;
-                    let mut best = orig[idx];
-                    for dy in -radius..=radius {
-                        for dx in -radius..=radius {
-                            if dx == 0 && dy == 0 {
-                                continue;
-                            }
-                            let nx = x + dx;
-                            let ny = y + dy;
-                            if nx >= 0 && ny >= 0 && nx < cell_w as i32 && ny < cell_h as i32 {
-                                let n = orig[(ny as u32 * cell_w + nx as u32) as usize];
-                                // Stronger horizontal/vertical weight, softer diagonal
-                                let weight = if dx.abs() + dy.abs() == 1 { 72u16 } else { 38u16 };
-                                let candidate = ((n as u16 * weight) / 100) as u8;
-                                if candidate > best {
-                                    best = candidate;
-                                }
-                            }
-                        }
+            // Light 1px boost only for tiny cells so preview matches HiDPI desktop brightness cleanly
+            if cell_w <= 6 {
+                let orig = buf.clone();
+                for y in 0..cell_h {
+                    for x in 0..cell_w {
+                        let idx = (y * cell_w + x) as usize;
+                        let right = if x + 1 < cell_w {
+                            orig[(y * cell_w + x + 1) as usize]
+                        } else {
+                            0
+                        };
+                        buf[idx] = orig[idx].max(((right as u16) * 35 / 100) as u8);
                     }
-                    buf[idx] = best;
                 }
             }
             return buf;
@@ -463,8 +454,25 @@ impl AsciiRenderer {
         (x, y, box_w, box_h)
     }
 
-    /// Render ONLY the ASCII box region into an RGBA byte buffer of size `out_w * out_h * 4`.
-    /// Used by the background live wallpaper daemon for minimal CPU/battery usage!
+    /// Compute the exact rendered pixel dimensions `(actual_w, actual_h)` for a given target box size.
+    pub fn compute_box_dimensions(
+        &mut self,
+        img: &DynamicImage,
+        settings: &WallpaperSettings,
+        target_box_w: u32,
+        target_box_h: u32,
+    ) -> (u32, u32) {
+        self.ensure_grid(img, settings);
+        let (cols, rows) = {
+            let g = self.grid.as_ref().unwrap();
+            (g.cols, g.rows)
+        };
+        let cell_w = (target_box_w / cols).max(3);
+        let cell_h = (target_box_h / rows).max(4);
+        (cell_w * cols, cell_h * rows)
+    }
+
+    /// Render ONLY the ASCII box region into a tightly packed RGBA byte buffer (`actual_w * actual_h * 4`).
     pub fn render_box_rgba(
         &mut self,
         img: &DynamicImage,
@@ -473,6 +481,58 @@ impl AsciiRenderer {
         target_box_h: u32,
         phase: f32,
         out_rgba: &mut Vec<u8>,
+    ) -> (u32, u32) {
+        let (actual_w, actual_h) =
+            self.compute_box_dimensions(img, settings, target_box_w, target_box_h);
+        let stride = actual_w as usize * 4;
+        let total_bytes = stride * actual_h as usize;
+        out_rgba.resize(total_bytes, 0);
+        self.render_box_into::<false>(
+            img,
+            settings,
+            target_box_w,
+            target_box_h,
+            phase,
+            out_rgba,
+            stride,
+        )
+    }
+
+    /// Render ONLY the ASCII box region directly in native macOS BGRA32 byte order into a strided
+    /// buffer (e.g. a locked GPU-shared `IOSurface`), avoiding both intermediate buffers and RGBA->BGRA copies!
+    #[cfg(target_os = "macos")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_box_bgra_strided(
+        &mut self,
+        img: &DynamicImage,
+        settings: &WallpaperSettings,
+        target_box_w: u32,
+        target_box_h: u32,
+        phase: f32,
+        dst_bgra: &mut [u8],
+        dst_stride: usize,
+    ) -> (u32, u32) {
+        self.render_box_into::<true>(
+            img,
+            settings,
+            target_box_w,
+            target_box_h,
+            phase,
+            dst_bgra,
+            dst_stride,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_box_into<const SWAP_RB: bool>(
+        &mut self,
+        img: &DynamicImage,
+        settings: &WallpaperSettings,
+        target_box_w: u32,
+        target_box_h: u32,
+        phase: f32,
+        out_buf: &mut [u8],
+        dst_stride: usize,
     ) -> (u32, u32) {
         self.ensure_grid(img, settings);
         let (cols, rows) = {
@@ -485,13 +545,14 @@ impl AsciiRenderer {
         let actual_w = cell_w * cols;
         let actual_h = cell_h * rows;
 
+        if dst_stride < actual_w as usize * 4 || out_buf.len() < dst_stride * actual_h as usize {
+            return (actual_w, actual_h);
+        }
+
         self.ensure_atlas(cell_w, cell_h, settings.ramp, settings.crisp_bitmap_font);
         self.compute_animated_cells(settings, phase);
 
         let bg = settings.bg_color;
-        let total_bytes = (actual_w * actual_h * 4) as usize;
-        out_rgba.resize(total_bytes, 0);
-        fill_rgba_solid(out_rgba, bg);
 
         let atlas = self.atlas.as_ref().unwrap();
         let grid = self.grid.as_ref().unwrap();
@@ -502,14 +563,25 @@ impl AsciiRenderer {
             &self.cell_color_buf
         };
 
-        // Blit ASCII characters + optional soft per-cell luminous backdrop glow
+        // Single-pass zero-overdraw cell rasterizer: every pixel in `(actual_w, actual_h)` belongs
+        // to exactly one `(row, col)` cell, so we write each pixel ONCE using aligned 32-bit stores!
         let glow_strength = settings.glow.clamp(0.0, 1.0);
         for row in 0..rows {
-            let dst_y0 = row * cell_h;
+            let dst_y0 = (row * cell_h) as i32;
+            let row_offset = (row * cols) as usize;
             for col in 0..cols {
-                let c = cells_src[(row * cols + col) as usize];
+                let c = cells_src[row_offset + col as usize];
                 let luma = c[3];
                 if luma <= 0.005 {
+                    fill_cell_solid_strided::<SWAP_RB>(
+                        out_buf,
+                        dst_stride,
+                        col * cell_w,
+                        row * cell_h,
+                        cell_w,
+                        cell_h,
+                        bg,
+                    );
                     continue;
                 }
                 let char_idx = ((luma.powf(0.82) * (ramp_len - 1) as f32).round() as usize)
@@ -519,33 +591,29 @@ impl AsciiRenderer {
                 let g = (c[1].clamp(0.0, 1.0) * 255.0) as u8;
                 let b = (c[2].clamp(0.0, 1.0) * 255.0) as u8;
 
-                // Soft luminous phosphor glow inside lit cells so ASCII art radiates light on black!
-                if glow_strength > 0.02 && luma > 0.10 {
-                    let halo = (luma.powf(0.85) * glow_strength * 0.40).clamp(0.0, 0.44);
-                    add_cell_glow_into_rgba(
-                        out_rgba,
-                        actual_w,
-                        actual_h,
-                        (col * cell_w) as i32,
-                        dst_y0 as i32,
-                        cell_w,
-                        cell_h,
-                        [r, g, b],
-                        halo,
-                    );
-                }
+                let cell_bg = if glow_strength > 0.02 && luma > 0.14 {
+                    let halo = (luma.powf(0.95) * glow_strength * 0.26).clamp(0.0, 0.28);
+                    [
+                        (bg[0] as u16 + (r as f32 * halo).round() as u16).min(255) as u8,
+                        (bg[1] as u16 + (g as f32 * halo).round() as u16).min(255) as u8,
+                        (bg[2] as u16 + (b as f32 * halo).round() as u16).min(255) as u8,
+                    ]
+                } else {
+                    bg
+                };
 
-                blit_mask_into_rgba(
-                    out_rgba,
+                blit_cell_with_bg_strided::<SWAP_RB>(
+                    out_buf,
                     actual_w,
                     actual_h,
+                    dst_stride,
                     (col * cell_w) as i32,
-                    dst_y0 as i32,
+                    dst_y0,
                     cell_w,
                     cell_h,
                     mask,
                     [r, g, b],
-                    bg,
+                    cell_bg,
                 );
             }
         }
@@ -557,21 +625,32 @@ impl AsciiRenderer {
         ) && settings.particle_density > 0.02
             && settings.anim_intensity > 0.02
         {
-            self.render_particles(
+            self.render_particles::<SWAP_RB>(
                 grid,
                 atlas,
                 settings,
                 phase,
                 actual_w,
                 actual_h,
+                dst_stride,
                 bg,
-                out_rgba,
+                out_buf,
             );
         }
 
         // Optional subtle frame border around the box
         if settings.show_box_border && actual_w > 2 && actual_h > 2 {
-            draw_rect_border(out_rgba, actual_w, actual_h, 0, 0, actual_w, actual_h, settings.box_border_color);
+            draw_rect_border_strided::<SWAP_RB>(
+                out_buf,
+                actual_w,
+                actual_h,
+                dst_stride,
+                0,
+                0,
+                actual_w,
+                actual_h,
+                settings.box_border_color,
+            );
         }
 
         (actual_w, actual_h)
@@ -837,7 +916,7 @@ impl AsciiRenderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render_particles(
+    fn render_particles<const SWAP_RB: bool>(
         &self,
         grid: &AsciiGrid,
         atlas: &GlyphAtlas,
@@ -845,8 +924,9 @@ impl AsciiRenderer {
         phase: f32,
         actual_w: u32,
         actual_h: u32,
+        dst_stride: usize,
         bg: [u8; 3],
-        out_rgba: &mut [u8],
+        out_buf: &mut [u8],
     ) {
         if grid.emitters.is_empty() {
             return;
@@ -883,10 +963,15 @@ impl AsciiRenderer {
                 continue;
             }
 
+            // Normalize chroma just like main ASCII cells so particles on rich purple/blue logos glow vividly!
+            let max_ch = er.max(eg).max(eb).max(0.001);
+            let nr = er / max_ch;
+            let ng = eg / max_ch;
+            let nb = eb / max_ch;
             let (cr, cg, cb) = match settings.color_mode {
-                ColorMode::Original => adjust_hsv(er, eg, eb, settings.hue_shift, settings.saturation),
+                ColorMode::Original => adjust_hsv(nr, ng, nb, settings.hue_shift, settings.saturation),
                 ColorMode::Tinted => {
-                    let (ar, ag, ab) = adjust_hsv(er, eg, eb, settings.hue_shift, settings.saturation);
+                    let (ar, ag, ab) = adjust_hsv(nr, ng, nb, settings.hue_shift, settings.saturation);
                     let k = settings.tint_strength;
                     (
                         ar * (1.0 - k) + primary[0] * k,
@@ -903,10 +988,11 @@ impl AsciiRenderer {
                 (cb * brightness * 255.0).clamp(0.0, 255.0) as u8,
             ];
             let mask = atlas.particle_mask(i + (t * 4.0) as usize);
-            blit_mask_into_rgba(
-                out_rgba,
+            blit_mask_strided::<SWAP_RB>(
+                out_buf,
                 actual_w,
                 actual_h,
+                dst_stride,
                 col * atlas.cell_w as i32,
                 row * atlas.cell_h as i32,
                 atlas.cell_w,
@@ -919,59 +1005,186 @@ impl AsciiRenderer {
     }
 }
 
+#[inline(always)]
+fn div255(v: u32) -> u8 {
+    ((v + 1 + (v >> 8)) >> 8) as u8
+}
+
+#[inline(always)]
+fn pack_pixel<const SWAP_RB: bool>(c0: u8, c1: u8, c2: u8) -> u32 {
+    if SWAP_RB {
+        u32::from_ne_bytes([c2, c1, c0, 255])
+    } else {
+        u32::from_ne_bytes([c0, c1, c2, 255])
+    }
+}
+
 #[inline]
 fn fill_rgba_solid(buf: &mut [u8], rgb: [u8; 3]) {
-    let pixel = [rgb[0], rgb[1], rgb[2], 255u8];
-    for chunk in buf.chunks_exact_mut(4) {
-        chunk.copy_from_slice(&pixel);
+    let word = u32::from_ne_bytes([rgb[0], rgb[1], rgb[2], 255]);
+    // SAFETY: u32 has no invalid bit patterns; align_to_mut handles any unaligned edges safely
+    let (pre, mid, post) = unsafe { buf.align_to_mut::<u32>() };
+    if pre.is_empty() && post.is_empty() {
+        mid.fill(word);
+    } else {
+        let pixel = [rgb[0], rgb[1], rgb[2], 255u8];
+        for chunk in buf.chunks_exact_mut(4) {
+            chunk.copy_from_slice(&pixel);
+        }
+    }
+}
+
+#[inline]
+fn fill_cell_solid_strided<const SWAP_RB: bool>(
+    buf: &mut [u8],
+    dst_stride: usize,
+    x0: u32,
+    y0: u32,
+    cell_w: u32,
+    cell_h: u32,
+    rgb: [u8; 3],
+) {
+    let word = pack_pixel::<SWAP_RB>(rgb[0], rgb[1], rgb[2]);
+    let x_off = x0 as usize * 4;
+    let row_bytes = cell_w as usize * 4;
+    for my in 0..cell_h as usize {
+        let start = (y0 as usize + my) * dst_stride + x_off;
+        let row = &mut buf[start..start + row_bytes];
+        let (pre, mid, post) = unsafe { row.align_to_mut::<u32>() };
+        if pre.is_empty() && post.is_empty() {
+            mid.fill(word);
+        } else {
+            let px = word.to_ne_bytes();
+            for chunk in row.chunks_exact_mut(4) {
+                chunk.copy_from_slice(&px);
+            }
+        }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 #[inline]
-fn add_cell_glow_into_rgba(
+fn blit_cell_with_bg_strided<const SWAP_RB: bool>(
     dst: &mut [u8],
     dst_w: u32,
     dst_h: u32,
+    dst_stride: usize,
     x0: i32,
     y0: i32,
     cell_w: u32,
     cell_h: u32,
+    mask: &[u8],
     fg: [u8; 3],
-    halo: f32,
+    cell_bg: [u8; 3],
 ) {
-    let add_r = (fg[0] as f32 * halo).round() as u16;
-    let add_g = (fg[1] as f32 * halo).round() as u16;
-    let add_b = (fg[2] as f32 * halo).round() as u16;
-    if add_r == 0 && add_g == 0 && add_b == 0 {
+    let x_end = (x0 + cell_w as i32).min(dst_w as i32);
+    let y_end = (y0 + cell_h as i32).min(dst_h as i32);
+    if x0 < 0 || y0 < 0 || x_end <= x0 || y_end <= y0 {
+        blit_mask_strided::<SWAP_RB>(
+            dst,
+            dst_w,
+            dst_h,
+            dst_stride,
+            x0,
+            y0,
+            cell_w,
+            cell_h,
+            mask,
+            fg,
+            cell_bg,
+        );
         return;
     }
-    for my in 0..cell_h {
-        let dy = y0 + my as i32;
-        if dy < 0 || dy >= dst_h as i32 {
-            continue;
-        }
-        let row_dst = (dy as u32 * dst_w) as usize;
-        for mx in 0..cell_w {
-            let dx = x0 + mx as i32;
-            if dx < 0 || dx >= dst_w as i32 {
-                continue;
+    let ux0 = x0 as usize;
+    let uy0 = y0 as usize;
+    let cw = (x_end - x0) as usize;
+    let ch = (y_end - y0) as usize;
+    let m_stride = cell_w as usize;
+
+    let (fc0, fc1, fc2) = if SWAP_RB {
+        (fg[2], fg[1], fg[0])
+    } else {
+        (fg[0], fg[1], fg[2])
+    };
+    let (bc0, bc1, bc2) = if SWAP_RB {
+        (cell_bg[2], cell_bg[1], cell_bg[0])
+    } else {
+        (cell_bg[0], cell_bg[1], cell_bg[2])
+    };
+    let fg_word = u32::from_ne_bytes([fc0, fc1, fc2, 255]);
+    let bg_word = u32::from_ne_bytes([bc0, bc1, bc2, 255]);
+    let bg_is_black = bc0 == 0 && bc1 == 0 && bc2 == 0;
+
+    for my in 0..ch {
+        let mask_row = &mask[my * m_stride..my * m_stride + cw];
+        let row_start = (uy0 + my) * dst_stride + ux0 * 4;
+        let dst_row = &mut dst[row_start..row_start + cw * 4];
+        let (pre, mid, post) = unsafe { dst_row.align_to_mut::<u32>() };
+        if pre.is_empty() && post.is_empty() {
+            if bg_is_black {
+                for (&a, px) in mask_row.iter().zip(mid.iter_mut()) {
+                    *px = if a == 0 {
+                        bg_word
+                    } else if a == 255 {
+                        fg_word
+                    } else {
+                        let a32 = a as u32;
+                        u32::from_ne_bytes([
+                            div255(fc0 as u32 * a32),
+                            div255(fc1 as u32 * a32),
+                            div255(fc2 as u32 * a32),
+                            255,
+                        ])
+                    };
+                }
+            } else {
+                for (&a, px) in mask_row.iter().zip(mid.iter_mut()) {
+                    *px = if a == 0 {
+                        bg_word
+                    } else if a == 255 {
+                        fg_word
+                    } else {
+                        let a32 = a as u32;
+                        let inv = 255 - a32;
+                        u32::from_ne_bytes([
+                            div255(fc0 as u32 * a32 + bc0 as u32 * inv),
+                            div255(fc1 as u32 * a32 + bc1 as u32 * inv),
+                            div255(fc2 as u32 * a32 + bc2 as u32 * inv),
+                            255,
+                        ])
+                    };
+                }
             }
-            let off = (row_dst + dx as usize) * 4;
-            dst[off] = (dst[off] as u16 + add_r).min(255) as u8;
-            dst[off + 1] = (dst[off + 1] as u16 + add_g).min(255) as u8;
-            dst[off + 2] = (dst[off + 2] as u16 + add_b).min(255) as u8;
-            dst[off + 3] = 255;
+        } else {
+            for (mx, &a) in mask_row.iter().enumerate() {
+                let off = mx * 4;
+                let word = if a == 0 {
+                    bg_word
+                } else if a == 255 {
+                    fg_word
+                } else {
+                    let a32 = a as u32;
+                    let inv = 255 - a32;
+                    u32::from_ne_bytes([
+                        div255(fc0 as u32 * a32 + bc0 as u32 * inv),
+                        div255(fc1 as u32 * a32 + bc1 as u32 * inv),
+                        div255(fc2 as u32 * a32 + bc2 as u32 * inv),
+                        255,
+                    ])
+                };
+                dst_row[off..off + 4].copy_from_slice(&word.to_ne_bytes());
+            }
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 #[inline]
-fn blit_mask_into_rgba(
+fn blit_mask_strided<const SWAP_RB: bool>(
     dst: &mut [u8],
     dst_w: u32,
     dst_h: u32,
+    dst_stride: usize,
     x0: i32,
     y0: i32,
     cell_w: u32,
@@ -980,13 +1193,23 @@ fn blit_mask_into_rgba(
     fg: [u8; 3],
     bg: [u8; 3],
 ) {
+    let (fc0, fc1, fc2) = if SWAP_RB {
+        (fg[2], fg[1], fg[0])
+    } else {
+        (fg[0], fg[1], fg[2])
+    };
+    let (bc0, bc1, bc2) = if SWAP_RB {
+        (bg[2], bg[1], bg[0])
+    } else {
+        (bg[0], bg[1], bg[2])
+    };
     for my in 0..cell_h {
         let dy = y0 + my as i32;
         if dy < 0 || dy >= dst_h as i32 {
             continue;
         }
         let row_mask = (my * cell_w) as usize;
-        let row_dst = (dy as u32 * dst_w) as usize;
+        let row_dst = dy as usize * dst_stride;
         for mx in 0..cell_w {
             let a = mask[row_mask + mx as usize];
             if a == 0 {
@@ -996,22 +1219,22 @@ fn blit_mask_into_rgba(
             if dx < 0 || dx >= dst_w as i32 {
                 continue;
             }
-            let off = (row_dst + dx as usize) * 4;
+            let off = row_dst + dx as usize * 4;
             if a == 255 {
-                dst[off] = fg[0];
-                dst[off + 1] = fg[1];
-                dst[off + 2] = fg[2];
+                dst[off] = fc0;
+                dst[off + 1] = fc1;
+                dst[off + 2] = fc2;
                 dst[off + 3] = 255;
             } else {
-                let a16 = a as u16;
-                let inv = 255 - a16;
+                let a32 = a as u32;
+                let inv = 255 - a32;
                 // Blend over existing pixel (or bg) with additive-ish clarity
-                let br = dst[off].max(bg[0]) as u16;
-                let bgc = dst[off + 1].max(bg[1]) as u16;
-                let bb = dst[off + 2].max(bg[2]) as u16;
-                dst[off] = ((fg[0] as u16 * a16 + br * inv) / 255) as u8;
-                dst[off + 1] = ((fg[1] as u16 * a16 + bgc * inv) / 255) as u8;
-                dst[off + 2] = ((fg[2] as u16 * a16 + bb * inv) / 255) as u8;
+                let b0 = dst[off].max(bc0) as u32;
+                let b1 = dst[off + 1].max(bc1) as u32;
+                let b2 = dst[off + 2].max(bc2) as u32;
+                dst[off] = div255(fc0 as u32 * a32 + b0 * inv);
+                dst[off + 1] = div255(fc1 as u32 * a32 + b1 * inv);
+                dst[off + 2] = div255(fc2 as u32 * a32 + b2 * inv);
                 dst[off + 3] = 255;
             }
         }
@@ -1019,10 +1242,11 @@ fn blit_mask_into_rgba(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_rect_border(
+fn draw_rect_border_strided<const SWAP_RB: bool>(
     buf: &mut [u8],
     w: u32,
     h: u32,
+    dst_stride: usize,
     x0: u32,
     y0: u32,
     rw: u32,
@@ -1032,22 +1256,28 @@ fn draw_rect_border(
     let x1 = (x0 + rw).saturating_sub(1).min(w.saturating_sub(1));
     let y1 = (y0 + rh).saturating_sub(1).min(h.saturating_sub(1));
     for x in x0..=x1 {
-        set_px(buf, w, x, y0, color);
-        set_px(buf, w, x, y1, color);
+        set_px_strided::<SWAP_RB>(buf, dst_stride, x, y0, color);
+        set_px_strided::<SWAP_RB>(buf, dst_stride, x, y1, color);
     }
     for y in y0..=y1 {
-        set_px(buf, w, x0, y, color);
-        set_px(buf, w, x1, y, color);
+        set_px_strided::<SWAP_RB>(buf, dst_stride, x0, y, color);
+        set_px_strided::<SWAP_RB>(buf, dst_stride, x1, y, color);
     }
 }
 
 #[inline]
-fn set_px(buf: &mut [u8], w: u32, x: u32, y: u32, c: [u8; 3]) {
-    let off = ((y * w + x) * 4) as usize;
+fn set_px_strided<const SWAP_RB: bool>(buf: &mut [u8], dst_stride: usize, x: u32, y: u32, c: [u8; 3]) {
+    let off = y as usize * dst_stride + x as usize * 4;
     if off + 3 < buf.len() {
-        buf[off] = c[0];
-        buf[off + 1] = c[1];
-        buf[off + 2] = c[2];
+        if SWAP_RB {
+            buf[off] = c[2];
+            buf[off + 1] = c[1];
+            buf[off + 2] = c[0];
+        } else {
+            buf[off] = c[0];
+            buf[off + 1] = c[1];
+            buf[off + 2] = c[2];
+        }
         buf[off + 3] = 255;
     }
 }
@@ -1109,10 +1339,10 @@ pub fn rgba_to_png_bytes(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String>
     Ok(cursor.into_inner())
 }
 
-/// Downscale an imported image so storage in SQLite stays fast & compact (max 1024px longest side).
+/// Downscale an imported image so storage in SQLite stays fast & compact while preserving crisp detail (max 1600px).
 pub fn normalize_source_image(img: DynamicImage) -> (DynamicImage, Vec<u8>) {
     let (w, h) = img.dimensions();
-    let max_dim = 960;
+    let max_dim = 1600;
     let normalized = if w > max_dim || h > max_dim {
         img.resize(max_dim, max_dim, image::imageops::FilterType::Lanczos3)
     } else {

@@ -20,8 +20,8 @@ use crate::share_code::{
 use crate::storage::{render_thumbnail_png, AppPaths, LibraryDb};
 use crate::ui::theme;
 use crate::wallpaper::{
-    apply_live_wallpaper, apply_static_os_wallpaper, is_daemon_running, read_active_config,
-    stop_live_wallpaper,
+    apply_live_wallpaper, apply_static_os_wallpaper, is_daemon_running, patch_live_engine_settings,
+    read_active_config, stop_live_wallpaper,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +99,7 @@ pub struct AsciiWallApp {
     import_modal_open: bool,
     import_code_input: String,
     import_error: Option<String>,
+    delete_confirm_modal: Option<(i64, String)>,
     toast: Option<(String, Color32, Instant)>,
 }
 
@@ -110,8 +111,57 @@ impl AsciiWallApp {
         let db = LibraryDb::open(&paths).expect("Failed to open local SQLite library");
         let wallpapers = db.list_wallpapers().unwrap_or_default();
 
+        let daemon_running = is_daemon_running(&paths);
+        let active_cfg = if daemon_running {
+            read_active_config(&paths)
+        } else {
+            None
+        };
+        let active_daemon_name = active_cfg.as_ref().map(|c| c.name.clone());
+
+        // Prefer initializing Studio from the currently active live wallpaper (if any) so UI controls
+        // like Live FPS and Battery Saver ALWAYS match what is actually running on the desktop!
         let (editing_id, wallpaper_name, settings, source_image, source_png) =
-            if let Some(first) = wallpapers.first() {
+            if let Some(cfg) = active_cfg.as_ref() {
+                if let Ok((img, png)) = load_image_from_path(std::path::Path::new(&cfg.source_image_path)) {
+                    (
+                        cfg.wallpaper_id,
+                        cfg.name.clone(),
+                        cfg.settings.clone(),
+                        img,
+                        png,
+                    )
+                } else if let Some(first) = wallpapers.first() {
+                    match db.load_source_image(first.id) {
+                        Ok((img, png)) => (
+                            Some(first.id),
+                            first.name.clone(),
+                            first.settings.clone(),
+                            img,
+                            png,
+                        ),
+                        Err(_) => {
+                            let (img, png) = normalize_source_image(generate_ginkgo_sample());
+                            (
+                                None,
+                                "Autumn Ginkgo".to_string(),
+                                WallpaperSettings::default_ginkgo_preset(),
+                                img,
+                                png,
+                            )
+                        }
+                    }
+                } else {
+                    let (img, png) = normalize_source_image(generate_ginkgo_sample());
+                    (
+                        None,
+                        "Autumn Ginkgo".to_string(),
+                        WallpaperSettings::default_ginkgo_preset(),
+                        img,
+                        png,
+                    )
+                }
+            } else if let Some(first) = wallpapers.first() {
                 match db.load_source_image(first.id) {
                     Ok((img, png)) => (
                         Some(first.id),
@@ -136,18 +186,11 @@ impl AsciiWallApp {
                 (
                     None,
                     "Autumn Ginkgo".to_string(),
-                    WallpaperSettings::default(),
+                    WallpaperSettings::default_ginkgo_preset(),
                     img,
                     png,
                 )
             };
-
-        let daemon_running = is_daemon_running(&paths);
-        let active_daemon_name = if daemon_running {
-            read_active_config(&paths).map(|c| c.name)
-        } else {
-            None
-        };
 
         let now = Instant::now();
         Self {
@@ -187,6 +230,7 @@ impl AsciiWallApp {
             import_modal_open: false,
             import_code_input: String::new(),
             import_error: None,
+            delete_confirm_modal: None,
             toast: None,
         }
     }
@@ -332,12 +376,22 @@ impl AsciiWallApp {
             &self.source_png,
         ) {
             Ok(()) => {
-                self.daemon_running = true;
-                self.active_daemon_name = Some(name.clone());
-                self.set_toast(
-                    format!("Live wallpaper active: \"{name}\" — safe to close window"),
-                    theme::STATUS_MINT,
-                );
+                #[cfg(target_os = "macos")]
+                {
+                    self.daemon_running = true;
+                    self.active_daemon_name = Some(name.clone());
+                    self.set_toast(
+                        format!("Live wallpaper active: \"{name}\" — safe to close window"),
+                        theme::STATUS_MINT,
+                    );
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    self.set_toast(
+                        format!("Applied desktop wallpaper: \"{name}\""),
+                        theme::STATUS_MINT,
+                    );
+                }
             }
             Err(err) => self.set_toast(err, theme::STATUS_CORAL),
         }
@@ -354,12 +408,22 @@ impl AsciiWallApp {
                     &source_png,
                 ) {
                     Ok(()) => {
-                        self.daemon_running = true;
-                        self.active_daemon_name = Some(rec.name.clone());
-                        self.set_toast(
-                            format!("Live wallpaper active: \"{}\"", rec.name),
-                            theme::STATUS_MINT,
-                        );
+                        #[cfg(target_os = "macos")]
+                        {
+                            self.daemon_running = true;
+                            self.active_daemon_name = Some(rec.name.clone());
+                            self.set_toast(
+                                format!("Live wallpaper active: \"{}\"", rec.name),
+                                theme::STATUS_MINT,
+                            );
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            self.set_toast(
+                                format!("Applied desktop wallpaper: \"{}\"", rec.name),
+                                theme::STATUS_MINT,
+                            );
+                        }
                     }
                     Err(err) => self.set_toast(err, theme::STATUS_CORAL),
                 }
@@ -483,16 +547,17 @@ impl AsciiWallApp {
         if is_animated && now.duration_since(self.last_preview_render) >= frame_interval {
             let dt = now.duration_since(self.last_frame_time).as_secs_f32().min(0.2);
             self.last_frame_time = now;
-            let speed = self.settings.anim_speed.clamp(0.15, 2.5);
-            self.preview_phase = (self.preview_phase + dt * speed / 7.5).rem_euclid(1.0);
+            let cycle_secs = self.settings.animation_cycle_secs();
+            self.preview_phase = (self.preview_phase + dt / cycle_secs).rem_euclid(1.0);
             self.preview_dirty = true;
         }
 
         if self.preview_dirty {
             self.last_preview_render = now;
             self.preview_dirty = false;
-            let pw = 960u32;
-            let ph = 540u32;
+            // High-DPI crisp Studio preview (1440x810 instead of blurry 960x540!)
+            let pw = 1440u32;
+            let ph = 810u32;
             self.renderer.render_canvas_rgba(
                 &self.source_image,
                 &self.settings,
@@ -997,7 +1062,7 @@ impl AsciiWallApp {
 
                                 group_card(ui, INNER_W, "ASCII GRID & TYPOGRAPHY", |ui| {
                                     let mut cols_f = self.settings.columns as f32;
-                                    if slider_row(ui, "Columns", &mut cols_f, 36.0..=180.0, "") {
+                                    if slider_row(ui, "Columns", &mut cols_f, 36.0..=260.0, "") {
                                         self.settings.columns = cols_f.round() as u32;
                                         changed = true;
                                     }
@@ -1078,6 +1143,7 @@ impl AsciiWallApp {
                                                         )
                                                         .changed()
                                                     {
+                                                        self.last_frame_time = Instant::now();
                                                         changed = true;
                                                     }
                                                 }
@@ -1109,11 +1175,13 @@ impl AsciiWallApp {
                                 ui.add_space(10.0);
 
                                 group_card(ui, INNER_W, "BATTERY & BACKGROUND ENGINE", |ui| {
+                                    let mut engine_changed = false;
                                     if self.settings.animation.is_animated() {
                                         let mut fps_f = self.settings.live_fps as f32;
                                         if slider_row(ui, "Live FPS", &mut fps_f, 6.0..=30.0, " fps") {
                                             self.settings.live_fps = fps_f.round() as u32;
                                             changed = true;
+                                            engine_changed = true;
                                         }
                                     }
                                     if ui
@@ -1124,6 +1192,14 @@ impl AsciiWallApp {
                                         .changed()
                                     {
                                         changed = true;
+                                        engine_changed = true;
+                                    }
+                                    if engine_changed && self.daemon_running {
+                                        patch_live_engine_settings(
+                                            &self.paths,
+                                            self.settings.live_fps,
+                                            self.settings.battery_saver,
+                                        );
                                     }
                                     ui.label(
                                         RichText::new(
@@ -1197,13 +1273,20 @@ impl AsciiWallApp {
                                         self.import_modal_open = true;
                                         self.import_error = None;
                                     }
+                                    if self.editing_id.is_some()
+                                        && ui
+                                            .add_sized([full_w, 30.0], egui::Button::new("Save as New Copy"))
+                                            .clicked()
+                                    {
+                                        self.save_current_to_library(true);
+                                    }
                                     ui.add_space(4.0);
                                     if ui
                                         .add_sized(
                                             [full_w, 30.0],
-                                            egui::Button::new("Set Static 1440p macOS Wallpaper"),
+                                            egui::Button::new("Set Static 4K Desktop Wallpaper"),
                                         )
-                                        .on_hover_text("Sets a native static PNG wallpaper with zero background process")
+                                        .on_hover_text("Sets a native static 4K PNG wallpaper with zero background process")
                                         .clicked()
                                     {
                                         match apply_static_os_wallpaper(
@@ -1315,19 +1398,8 @@ impl AsciiWallApp {
 
                     // Right Action Cluster
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Apply Live")
-                                        .strong()
-                                        .size(12.0)
-                                        .color(Color32::WHITE),
-                                )
-                                .fill(theme::ACCENT_SUNSET)
-                                .stroke(Stroke::NONE)
-                                .corner_radius(CornerRadius::same(7)),
-                            )
-                            .on_hover_text("Activate as background desktop wallpaper (hidden from Dock)")
+                        if green_wallpaper_button(ui, "Set Wallpaper", false, 12.0, 7)
+                            .on_hover_text("Set as live background desktop wallpaper (hidden from Dock)")
                             .clicked()
                         {
                             self.apply_current_as_live();
@@ -1548,7 +1620,7 @@ impl AsciiWallApp {
                     ui.vertical_centered(|ui| {
                         ui.add_space(110.0);
                         ui.label(
-                            RichText::new("Your local vault is empty")
+                            RichText::new("No saved wallpapers yet")
                                 .size(16.0)
                                 .color(theme::TEXT_SECONDARY),
                         );
@@ -1577,7 +1649,7 @@ impl AsciiWallApp {
                 let mut action_edit: Option<WallpaperRecord> = None;
                 let mut action_share: Option<WallpaperRecord> = None;
                 let mut action_fav: Option<i64> = None;
-                let mut action_delete: Option<i64> = None;
+                let mut action_delete: Option<(i64, String)> = None;
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for row_chunk in filtered.chunks(cols) {
@@ -1671,18 +1743,10 @@ impl AsciiWallApp {
                                             ui.add_space(8.0);
 
                                             ui.horizontal(|ui| {
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(
-                                                            RichText::new("Apply")
-                                                                .size(12.0)
-                                                                .strong()
-                                                                .color(theme::ACCENT_SUNSET_TEXT),
-                                                        )
-                                                        .fill(theme::ACCENT_SUNSET_SOFT)
-                                                        .stroke(Stroke::new(1.0, theme::ACCENT_SUNSET))
-                                                        .corner_radius(CornerRadius::same(6)),
-                                                    )
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                ui.spacing_mut().button_padding = egui::vec2(9.0, 5.0);
+                                                if green_wallpaper_button(ui, "Set Wallpaper", true, 11.5, 6)
+                                                    .on_hover_text("Set as live desktop wallpaper")
                                                     .clicked()
                                                 {
                                                     action_apply = Some(rec.clone());
@@ -1705,10 +1769,10 @@ impl AsciiWallApp {
                                                                 )
                                                                 .frame(false),
                                                             )
-                                                            .on_hover_text("Delete from local SQLite vault")
+                                                            .on_hover_text("Delete from local library")
                                                             .clicked()
                                                         {
-                                                            action_delete = Some(rec.id);
+                                                            action_delete = Some((rec.id, rec.name.clone()));
                                                         }
                                                     },
                                                 );
@@ -1734,14 +1798,8 @@ impl AsciiWallApp {
                     let _ = self.db.toggle_favorite(id);
                     self.refresh_library();
                 }
-                if let Some(id) = action_delete {
-                    let _ = self.db.delete_wallpaper(id);
-                    self.thumb_textures.remove(&id);
-                    if self.editing_id == Some(id) {
-                        self.editing_id = None;
-                    }
-                    self.refresh_library();
-                    self.set_toast("Removed from Vault", theme::TEXT_SECONDARY);
+                if let Some((id, name)) = action_delete {
+                    self.delete_confirm_modal = Some((id, name));
                 }
             });
     }
@@ -1943,7 +2001,139 @@ impl AsciiWallApp {
                 }
             }
         }
+
+        if let Some((del_id, del_name)) = self.delete_confirm_modal.clone() {
+            let mut open = true;
+            let mut confirmed = false;
+            let mut cancelled = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+
+            egui::Window::new("Delete Wallpaper")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .default_width(360.0)
+                .max_width(360.0)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label(
+                        RichText::new(format!("Are you sure you want to delete \"{del_name}\"?"))
+                            .size(13.0)
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("This will permanently remove it from your local library.")
+                            .size(11.5)
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                    ui.add_space(14.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if danger_action_button(ui, "Delete").clicked() {
+                            confirmed = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancelled = true;
+                        }
+                    });
+                });
+
+            if confirmed {
+                let _ = self.db.delete_wallpaper(del_id);
+                self.thumb_textures.remove(&del_id);
+                if self.editing_id == Some(del_id) {
+                    self.editing_id = None;
+                }
+                self.refresh_library();
+                self.set_toast(format!("Removed \"{del_name}\""), theme::TEXT_SECONDARY);
+                self.delete_confirm_modal = None;
+            } else if !open || cancelled {
+                self.delete_confirm_modal = None;
+            }
+        }
     }
+}
+
+/// Emerald green primary "Set Wallpaper" button that preserves egui's Peach hover highlight outline!
+fn green_wallpaper_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    soft: bool,
+    font_size: f32,
+    radius: u8,
+) -> egui::Response {
+    ui.scope(|ui| {
+        let r = CornerRadius::same(radius);
+        let base_fill = if soft {
+            theme::ACTION_GREEN_SOFT
+        } else {
+            theme::ACTION_GREEN
+        };
+        let hover_fill = if soft {
+            theme::ACTION_GREEN_SOFT_HOVER
+        } else {
+            theme::ACTION_GREEN_HOVER
+        };
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.weak_bg_fill = base_fill;
+        w.inactive.bg_fill = base_fill;
+        w.inactive.bg_stroke = Stroke::new(1.0, theme::ACTION_GREEN_BORDER);
+        w.inactive.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+        w.inactive.corner_radius = r;
+
+        w.hovered.weak_bg_fill = hover_fill;
+        w.hovered.bg_fill = hover_fill;
+        w.hovered.bg_stroke = Stroke::new(1.25, theme::ACCENT_DUSK);
+        w.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+        w.hovered.corner_radius = r;
+
+        w.active.weak_bg_fill = theme::ACTION_GREEN_SOFT;
+        w.active.bg_fill = theme::ACTION_GREEN_SOFT;
+        w.active.bg_stroke = Stroke::new(1.25, theme::ACCENT_DUSK_TEXT);
+        w.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+        w.active.corner_radius = r;
+
+        ui.add(egui::Button::new(
+            RichText::new(label)
+                .size(font_size)
+                .strong()
+                .color(Color32::WHITE),
+        ))
+    })
+    .inner
+}
+
+/// Destructive crimson confirmation button with matching Peach hover highlight outline.
+fn danger_action_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    ui.scope(|ui| {
+        let r = CornerRadius::same(6);
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.weak_bg_fill = theme::ACCENT_SUNSET;
+        w.inactive.bg_fill = theme::ACCENT_SUNSET;
+        w.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(212, 54, 74));
+        w.inactive.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+        w.inactive.corner_radius = r;
+
+        w.hovered.weak_bg_fill = Color32::from_rgb(206, 36, 58);
+        w.hovered.bg_fill = Color32::from_rgb(206, 36, 58);
+        w.hovered.bg_stroke = Stroke::new(1.25, theme::ACCENT_DUSK);
+        w.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+        w.hovered.corner_radius = r;
+
+        w.active.weak_bg_fill = theme::ACCENT_SUNSET_SOFT;
+        w.active.bg_fill = theme::ACCENT_SUNSET_SOFT;
+        w.active.bg_stroke = Stroke::new(1.25, theme::ACCENT_DUSK_TEXT);
+        w.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+        w.active.corner_radius = r;
+
+        ui.add(egui::Button::new(
+            RichText::new(label)
+                .size(12.0)
+                .strong()
+                .color(Color32::WHITE),
+        ))
+    })
+    .inner
 }
 
 impl eframe::App for AsciiWallApp {

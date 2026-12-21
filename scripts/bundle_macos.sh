@@ -18,13 +18,21 @@ cd "$ROOT_DIR"
 echo "==> Building optimized release binary..."
 cargo build --release
 
-echo "==> Creating ASCIIWALL.app bundle structure..."
+echo "==> Creating ASCIIWALL.app + nested ASCIIWALLHelper.app bundle structure..."
 rm -rf "$APP_BUNDLE" "$ICONSET_DIR" "$DMG_PATH"
-mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources" "$ICONSET_DIR"
+HELPER_BUNDLE="$APP_BUNDLE/Contents/Helpers/ASCIIWALLHelper.app"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources" \
+         "$HELPER_BUNDLE/Contents/MacOS" "$ICONSET_DIR"
 
 cp "$ROOT_DIR/target/release/ascii-wall" "$APP_BUNDLE/Contents/MacOS/ascii-wall"
 chmod +x "$APP_BUNDLE/Contents/MacOS/ascii-wall"
 cp "$ROOT_DIR/assets/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
+
+# Separate LSUIElement helper bundle (com.asciiwall.helper) so the background wallpaper daemon
+# never collides with ASCIIWALL.app's Dock icon, pinned Dock state, or Raycast/Spotlight launching!
+cp "$ROOT_DIR/target/release/ascii-wall" "$HELPER_BUNDLE/Contents/MacOS/ascii-wall-helper"
+chmod +x "$HELPER_BUNDLE/Contents/MacOS/ascii-wall-helper"
+cp "$ROOT_DIR/assets/HelperInfo.plist" "$HELPER_BUNDLE/Contents/Info.plist"
 
 echo "==> Generating native macOS AppIcon.icns..."
 "$APP_BUNDLE/Contents/MacOS/ascii-wall" --generate-icon "$ICON_PNG"
@@ -43,7 +51,8 @@ cp "$ICON_PNG"                      "$ICONSET_DIR/icon_512x512@2x.png"
 iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 rm -rf "$ICONSET_DIR"
 
-echo "==> Signing ASCIIWALL.app (ad-hoc local signature)..."
+echo "==> Signing ASCIIWALLHelper.app and ASCIIWALL.app (ad-hoc local signature)..."
+codesign --force --deep --sign - "$HELPER_BUNDLE"
 codesign --force --deep --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
 
@@ -60,6 +69,8 @@ if [[ "${1:-}" == "--install" ]]; then
   echo "==> Installing to /Applications/ASCIIWALL.app..."
   rm -rf /Applications/ASCIIWALL.app
   cp -R "$APP_BUNDLE" /Applications/ASCIIWALL.app
+  # Register immediately with macOS LaunchServices so Raycast & Spotlight find ASCIIWALL right away
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/ASCIIWALL.app || true
   echo "Installed: /Applications/ASCIIWALL.app"
 fi
 
